@@ -105,6 +105,24 @@ class LBMSimulation:
         # Most recent integrated force on the obstacle (lattice units).
         self.force: Tuple[float, float] = (0.0, 0.0)
 
+        # Constant body force (lattice units), applied everywhere via the Guo
+        # forcing scheme. Use this to drive a periodic channel (pressure-gradient
+        # Poiseuille) or to add gravity/buoyancy. (0, 0) disables it.
+        self.body_force: Tuple[float, float] = (0.0, 0.0)
+
+        # Smagorinsky LES sub-grid model. When > 0 the relaxation parameter is
+        # made spatially varying via an eddy viscosity derived from the local
+        # non-equilibrium stress, which stabilises under-resolved high-Re flow.
+        # Typical Cs in [0.1, 0.2]; 0 disables the model (plain BGK).
+        self.smagorinsky_cs: float = 0.0
+
+        # Optional time-series recording. When ``record_history`` is True each
+        # ``step`` appends its diagnostics (plus any probe velocities) to
+        # ``history``, which ``export_history_csv`` can later dump.
+        self.record_history: bool = False
+        self.history: list = []
+        self.probes: Dict[str, Tuple[int, int]] = {}
+
     # ------------------------------------------------------------------
     # Setup
     # ------------------------------------------------------------------
@@ -256,7 +274,15 @@ class LBMSimulation:
 
         self.fin, self.u, _rho, _feq, _fout, self.pressure, self.force = self._compute_fluid_flow()
         self.time_step += 1
-        return self._calculate_diagnostics()
+        diagnostics = self._calculate_diagnostics()
+        if self.record_history:
+            record = dict(diagnostics)
+            if self.probes:
+                vel_mag = self.get_velocity_magnitude()
+                for name, (px, py) in self.probes.items():
+                    record[f"u_{name}"] = float(vel_mag[px, py])
+            self.history.append(record)
+        return diagnostics
 
     def run(self, max_iterations: int, callback=None) -> None:
         self.is_running = True
@@ -402,6 +428,15 @@ class LBMSimulation:
         rho[0, :] = (1.0 / denom) * (LatticeConstants.compute_density(fin[i2, 0, :])
                                      + 2.0 * LatticeConstants.compute_density(fin[i1, 0, :]))
 
+        # 4b) Body force (Guo): shift the macroscopic velocity by F/(2 rho) so the
+        #     equilibrium — and the reported velocity — are the force-corrected
+        #     ones. This is the velocity that satisfies momentum conservation for
+        #     a forced flow.
+        has_force = (self.body_force[0] != 0.0) or (self.body_force[1] != 0.0)
+        if has_force:
+            u[0] += self.body_force[0] / (2.0 * rho_safe)
+            u[1] += self.body_force[1] / (2.0 * rho_safe)
+
         # 5) Equilibrium with the corrected (rho, u) at the inlet.
         feq = self.lattice.equilibrium_distribution(self.nx, self.ny, rho, u)
 
@@ -413,8 +448,17 @@ class LBMSimulation:
             fin[i_unknown, 0, :] = (fin[i_known, 0, :]
                                     + feq[i_unknown, 0, :] - feq[i_known, 0, :])
 
-        # 7) BGK collision.
-        fout = fin - self.omega * (fin - feq)
+        # 7) Collision. omega is constant for plain BGK, or a per-node field when
+        #    the Smagorinsky LES sub-grid model is enabled.
+        if self.smagorinsky_cs > 0.0:
+            omega_eff = self._effective_omega(fin, feq, rho_safe)
+        else:
+            omega_eff = self.omega
+        fout = fin - omega_eff * (fin - feq)
+
+        # 7b) Guo forcing source term (no-op when body_force is zero).
+        if has_force:
+            fout += self._guo_source(u, omega_eff)
 
         # 8) Halfway bounce-back at obstacle nodes. We deliberately read from
         #    pre-collision ``fin`` here: obstacle nodes do not collide; their
@@ -470,6 +514,147 @@ class LBMSimulation:
             Fx += 2.0 * cx * popsum
             Fy += 2.0 * cy * popsum
         return (Fx, Fy)
+
+    def _guo_source(self, u: np.ndarray, omega_eff) -> np.ndarray:
+        """Guo et al. (2002) discrete forcing source term.
+
+        ``S_i = (1 - omega/2) t_i [ (c_i - u)/cs^2 + (c_i·u) c_i / cs^4 ] · F``
+
+        ``omega_eff`` may be a scalar (BGK) or an ``(nx, ny)`` field (LES).
+        """
+        Fx, Fy = self.body_force
+        c = self.lattice.c.astype(float)
+        t = self.lattice.t
+        cs2 = LatticeConstants.CS2
+        cu = np.tensordot(c, u, axes=([1], [0]))  # (q, nx, ny) = c_i · u
+        prefactor = 1.0 - 0.5 * omega_eff          # scalar or (nx, ny)
+        src = np.zeros((self.lattice.q, self.nx, self.ny))
+        for i in range(self.lattice.q):
+            cx, cy = c[i, 0], c[i, 1]
+            c_dot_F = cx * Fx + cy * Fy
+            term = (((cx - u[0]) * Fx + (cy - u[1]) * Fy) / cs2
+                    + cu[i] * c_dot_F / (cs2 * cs2))
+            src[i] = t[i] * term
+        return src * prefactor
+
+    def _effective_omega(self, fin: np.ndarray, feq: np.ndarray,
+                         rho: np.ndarray) -> np.ndarray:
+        """Per-node relaxation rate for the Smagorinsky LES sub-grid model.
+
+        The eddy viscosity is recovered from the second moment of the
+        non-equilibrium distribution (Hou et al., 1996):
+
+        ``Pi_ab = sum_i c_ia c_ib (f_i - f_i^eq)``,
+        ``tau_eff = 0.5 (tau0 + sqrt(tau0^2 + 2*sqrt2 * Cs^2 |Pi| / (rho cs^4)))``.
+        """
+        c = self.lattice.c.astype(float)
+        cx, cy = c[:, 0], c[:, 1]
+        fneq = fin - feq
+        Pxx = np.tensordot(cx * cx, fneq, axes=([0], [0]))
+        Pyy = np.tensordot(cy * cy, fneq, axes=([0], [0]))
+        Pxy = np.tensordot(cx * cy, fneq, axes=([0], [0]))
+        Q = np.sqrt(2.0 * (Pxx ** 2 + Pyy ** 2 + 2.0 * Pxy ** 2))
+        cs2 = LatticeConstants.CS2
+        tau0 = 1.0 / self.omega
+        cs = self.smagorinsky_cs
+        tau_eff = 0.5 * (tau0 + np.sqrt(
+            tau0 ** 2 + (2.0 * np.sqrt(2.0) * cs * cs * Q) / (rho * cs2 * cs2)))
+        return 1.0 / tau_eff
+
+    # ------------------------------------------------------------------
+    # Feature configuration
+    # ------------------------------------------------------------------
+    def set_body_force(self, fx: float, fy: float) -> None:
+        """Set the constant body force (lattice units) applied via Guo forcing."""
+        self.body_force = (float(fx), float(fy))
+
+    def enable_les(self, cs: float = 0.1) -> None:
+        """Enable the Smagorinsky LES sub-grid model with Smagorinsky constant ``cs``."""
+        if cs < 0.0:
+            raise ValueError("Smagorinsky constant must be non-negative")
+        self.smagorinsky_cs = float(cs)
+
+    def add_probe(self, name: str, x: int, y: int) -> None:
+        """Register a point probe; its velocity magnitude is logged in history."""
+        if not (0 <= x < self.nx and 0 <= y < self.ny):
+            raise ValueError(f"Probe '{name}' at ({x}, {y}) is outside the grid")
+        self.probes[name] = (int(x), int(y))
+
+    # ------------------------------------------------------------------
+    # Derived fields
+    # ------------------------------------------------------------------
+    def get_vorticity(self) -> np.ndarray:
+        """Out-of-plane vorticity omega_z = du_y/dx - du_x/dy (central differences)."""
+        if self.u is None:
+            return np.zeros((self.nx, self.ny))
+        duy_dx = np.gradient(self.u[1], axis=0)
+        dux_dy = np.gradient(self.u[0], axis=1)
+        return duy_dx - dux_dy
+
+    def get_stream_function(self) -> np.ndarray:
+        """Stream function psi with u_x = dpsi/dy, integrated by the trapezoid rule.
+
+        psi is obtained by integrating u_x along y from the bottom wall and the
+        mean -u_y along x, giving a field whose contours are streamlines. It is
+        exact for incompressible, divergence-free fields and a good approximation
+        otherwise — useful for visualising recirculation bubbles.
+        """
+        if self.u is None:
+            return np.zeros((self.nx, self.ny))
+        ux, uy = self.u[0], self.u[1]
+        psi = np.zeros((self.nx, self.ny))
+        # Integrate u_x dy up each column (psi(y) = int_0^y u_x dy').
+        psi[:, 1:] = np.cumsum(0.5 * (ux[:, 1:] + ux[:, :-1]), axis=1)
+        # Anchor each column by integrating -u_y dx along the bottom row.
+        base = -np.concatenate(([0.0], np.cumsum(0.5 * (uy[1:, 0] + uy[:-1, 0]))))
+        psi += base[:, None]
+        return psi
+
+    # ------------------------------------------------------------------
+    # Checkpointing & history export
+    # ------------------------------------------------------------------
+    def save_checkpoint(self, path: str) -> None:
+        """Persist the full simulation state to a ``.npz`` file."""
+        if self.fin is None or self.obstacle is None:
+            raise RuntimeError("Nothing to save — initialise the simulation first.")
+        np.savez(
+            path,
+            fin=self.fin, u=self.u, vel=self.vel, obstacle=self.obstacle,
+            time_step=self.time_step, omega=self.omega, L_char=self.L_char,
+            reynolds=self.reynolds, uLB=self.uLB, rho=self.rho,
+            wall_mode=self.wall_mode, body_force=np.array(self.body_force),
+            smagorinsky_cs=self.smagorinsky_cs,
+        )
+
+    def load_checkpoint(self, path: str) -> None:
+        """Restore simulation state previously written by ``save_checkpoint``."""
+        data = np.load(path, allow_pickle=True)
+        self.fin = data["fin"]
+        self.u = data["u"]
+        self.vel = data["vel"]
+        self.obstacle = data["obstacle"]
+        self.time_step = int(data["time_step"])
+        self.omega = float(data["omega"])
+        self.L_char = float(data["L_char"])
+        self.reynolds = float(data["reynolds"])
+        self.uLB = float(data["uLB"])
+        self.rho = float(data["rho"])
+        self.wall_mode = str(data["wall_mode"])
+        self.body_force = tuple(float(v) for v in data["body_force"])
+        self.smagorinsky_cs = float(data["smagorinsky_cs"])
+        self.pressure = LatticeConstants.compute_density(self.fin) * LatticeConstants.CS2
+
+    def export_history_csv(self, path: str) -> None:
+        """Write the recorded per-step diagnostics history to a CSV file."""
+        if not self.history:
+            raise RuntimeError("No history recorded. Set record_history=True first.")
+        import csv
+        keys = list(self.history[0].keys())
+        with open(path, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=keys)
+            writer.writeheader()
+            for row in self.history:
+                writer.writerow({k: row.get(k, "") for k in keys})
 
     # ------------------------------------------------------------------
     # Diagnostics

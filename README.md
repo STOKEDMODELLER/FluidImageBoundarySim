@@ -46,8 +46,8 @@ FluidImageBoundarySim/
 │   │   ├── lattice.py         # D2Q9 constants + index helpers
 │   │   ├── simulation.py      # LBMSimulation (kernel, BCs, diagnostics)
 │   │   └── validation.py      # stability + Reynolds checks
-│   ├── gui/                   # tkinter GUI (controls.py has a pre-existing
-│   │                          # one-line-blob syntax issue, isolated from core)
+│   ├── gui/                   # tkinter GUI (controls / visualization / window)
+│   ├── cli.py                 # headless `python -m fluid_sim` runner
 │   └── utils/                 # obstacle tools, config, file utils
 ├── validate_poiseuille.py     # plane Poiseuille channel — analytical parabola
 ├── validate_karman.py         # Kármán shedding — Strouhal vs. Williamson 1996
@@ -165,6 +165,76 @@ Diagnostics dict from `sim.step()`:
 | `omega`, `L_char` | derived from the actual obstacle |
 | `reynolds_target`, `reynolds_realised` | input vs. measured |
 | `Cd`, `Cl`, `force_x`, `force_y` | momentum-exchange force on obstacle |
+
+---
+
+## Features (2.1)
+
+### Derived fields
+
+```python
+w   = sim.get_vorticity()         # omega_z = du_y/dx - du_x/dy
+psi = sim.get_stream_function()   # streamlines are iso-contours of psi
+```
+
+### Body force (Guo forcing)
+
+A constant body force is applied everywhere via the Guo et al. (2002) scheme
+(velocity shift + discrete source term). Drive a pressure-gradient channel or
+add gravity/buoyancy:
+
+```python
+sim.set_body_force(fx=1e-5, fy=0.0)
+```
+
+### Smagorinsky LES
+
+Sub-grid eddy-viscosity model that makes `ω` spatially varying from the local
+non-equilibrium stress, stabilising under-resolved high-Re runs. Typical
+`Cs ∈ [0.1, 0.2]`:
+
+```python
+sim.enable_les(cs=0.16)
+```
+
+### Checkpointing
+
+```python
+sim.save_checkpoint("state.npz")   # full state -> .npz
+sim.load_checkpoint("state.npz")   # resume bit-for-bit
+```
+
+### Time-series & probes
+
+```python
+sim.record_history = True
+sim.add_probe("wake", x=300, y=80)   # logs velocity magnitude at a point
+...
+sim.export_history_csv("run.csv")    # one row per step
+```
+
+### Headless CLI
+
+Batch/reproducible runs without the GUI (`python -m fluid_sim`):
+
+```bash
+python -m fluid_sim --case cylinder --steps 2000 --field vorticity \
+    --snapshots out/ --history-csv run.csv --checkpoint final.npz
+python -m fluid_sim --case channel --body-force 1e-5 --les 0.16
+python -m fluid_sim --case mask --mask bitmap666.png --ramp 300 --sponge 60 --sponge-strength 0.4
+```
+
+`--help` lists every flag (grid, Reynolds, ramp, sponge, field choice, etc.).
+
+---
+
+## Tests
+
+```bash
+python -m pytest test_features.py    # derived fields, forcing, LES, checkpoint, CLI
+python test_new_structure.py         # package wiring smoke test
+python test_improvements.py          # legacy-API regression checks
+```
 
 ---
 

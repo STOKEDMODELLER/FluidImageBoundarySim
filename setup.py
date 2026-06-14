@@ -29,7 +29,7 @@ def read_requirements():
 
 setup(
     name="fluid-image-boundary-sim",
-    version="2.0.0",
+    version="2.1.0",
     author="STOKEDMODELLER",
     description="Lattice Boltzmann Method Fluid Simulation with GUI",
     long_description=read_readme(),
@@ -56,6 +56,7 @@ setup(
     entry_points={
         "console_scripts": [
             "fluid-sim-gui=fluid_sim.gui.main_window:main",
+            "fluid-sim=fluid_sim.cli:main",
         ],
     },
     include_package_data=True,

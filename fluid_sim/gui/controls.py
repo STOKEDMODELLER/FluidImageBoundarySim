@@ -2,7 +2,7 @@
 Control panel for simulation parameters and controls.
 """
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from typing import Callable, Optional, Dict, Any
 
 
@@ -80,4 +80,249 @@ class ControlPanel(ttk.Frame):
         controls_frame.pack(fill=tk.X, padx=5, pady=5)
         
         # Start/Stop button
-        self.start_stop_var = tk.StringVar(value="Start")\n        self.start_stop_btn = ttk.Button(\n            controls_frame, \n            textvariable=self.start_stop_var,\n            command=self.on_start_stop\n        )\n        self.start_stop_btn.pack(fill=tk.X, pady=2)\n        \n        # Step button\n        self.step_btn = ttk.Button(\n            controls_frame, \n            text=\"Single Step\",\n            command=self.on_step\n        )\n        self.step_btn.pack(fill=tk.X, pady=2)\n        \n        # Reset button\n        reset_btn = ttk.Button(\n            controls_frame, \n            text=\"Reset\",\n            command=self.on_reset\n        )\n        reset_btn.pack(fill=tk.X, pady=2)\n        \n        # Load obstacle button\n        load_btn = ttk.Button(\n            controls_frame, \n            text=\"Load Obstacle Mask\",\n            command=self.on_load_obstacle\n        )\n        load_btn.pack(fill=tk.X, pady=2)\n        \n    def _create_grid_parameters(self, parent):\n        \"\"\"Create grid parameter controls.\"\"\"\n        grid_frame = ttk.LabelFrame(parent, text=\"Grid Parameters\", padding=10)\n        grid_frame.pack(fill=tk.X, padx=5, pady=5)\n        \n        # Grid size X\n        self._create_parameter_control(\n            grid_frame, \"nx\", \"Grid Size X:\", \n            self.config.nx, 50, 500, int\n        )\n        \n        # Grid size Y\n        self._create_parameter_control(\n            grid_frame, \"ny\", \"Grid Size Y:\", \n            self.config.ny, 50, 300, int\n        )\n        \n    def _create_physical_parameters(self, parent):\n        \"\"\"Create physical parameter controls.\"\"\"\n        phys_frame = ttk.LabelFrame(parent, text=\"Physical Parameters\", padding=10)\n        phys_frame.pack(fill=tk.X, padx=5, pady=5)\n        \n        # Reynolds number\n        self._create_parameter_control(\n            phys_frame, \"reynolds\", \"Reynolds Number:\", \n            self.config.reynolds, 10.0, 1000.0, float\n        )\n        \n        # Flow speed\n        self._create_parameter_control(\n            phys_frame, \"flow_speed\", \"Flow Speed (m/s):\", \n            self.config.flow_speed, 0.01, 0.2, float\n        )\n        \n    def _create_simulation_parameters(self, parent):\n        \"\"\"Create simulation parameter controls.\"\"\"\n        sim_frame = ttk.LabelFrame(parent, text=\"Simulation Parameters\", padding=10)\n        sim_frame.pack(fill=tk.X, padx=5, pady=5)\n        \n        # Max iterations\n        self._create_parameter_control(\n            sim_frame, \"max_iterations\", \"Max Iterations:\", \n            self.config.max_iterations, 100, 50000, int\n        )\n        \n        # Omega (optional)\n        omega_frame = ttk.Frame(sim_frame)\n        omega_frame.pack(fill=tk.X, pady=2)\n        \n        ttk.Label(omega_frame, text=\"Omega (auto if empty):\").pack(anchor=tk.W)\n        \n        self.variables[\"omega\"] = tk.StringVar(\n            value=str(self.config.omega) if self.config.omega else \"\"\n        )\n        omega_entry = ttk.Entry(omega_frame, textvariable=self.variables[\"omega\"])\n        omega_entry.pack(fill=tk.X)\n        omega_entry.bind('<Return>', lambda e: self._on_omega_change())\n        omega_entry.bind('<FocusOut>', lambda e: self._on_omega_change())\n        \n    def _create_obstacle_parameters(self, parent):\n        \"\"\"Create obstacle parameter controls.\"\"\"\n        obs_frame = ttk.LabelFrame(parent, text=\"Obstacle Parameters\", padding=10)\n        obs_frame.pack(fill=tk.X, padx=5, pady=5)\n        \n        # Obstacle center X\n        self._create_parameter_control(\n            obs_frame, \"obstacle_cx\", \"Center X:\", \n            self.config.obstacle_cx, 10.0, 240.0, float\n        )\n        \n        # Obstacle center Y\n        self._create_parameter_control(\n            obs_frame, \"obstacle_cy\", \"Center Y:\", \n            self.config.obstacle_cy, 10.0, 110.0, float\n        )\n        \n        # Obstacle radius\n        self._create_parameter_control(\n            obs_frame, \"obstacle_r\", \"Radius:\", \n            self.config.obstacle_r, 5.0, 50.0, float\n        )\n        \n    def _create_diagnostics_section(self, parent):\n        \"\"\"Create diagnostics display section.\"\"\"\n        diag_frame = ttk.LabelFrame(parent, text=\"Diagnostics\", padding=10)\n        diag_frame.pack(fill=tk.X, padx=5, pady=5)\n        \n        # Diagnostics labels\n        self.diag_labels = {}\n        \n        diag_items = [\n            (\"time_step\", \"Time Step:\"),\n            (\"max_velocity\", \"Max Velocity:\"),\n            (\"max_pressure\", \"Max Pressure:\"),\n            (\"mach_number\", \"Mach Number:\"),\n            (\"is_stable\", \"Stable:\"),\n            (\"reynolds_estimate\", \"Est. Reynolds:\")\n        ]\n        \n        for key, label in diag_items:\n            frame = ttk.Frame(diag_frame)\n            frame.pack(fill=tk.X, pady=1)\n            \n            ttk.Label(frame, text=label).pack(side=tk.LEFT)\n            self.diag_labels[key] = ttk.Label(frame, text=\"N/A\")\n            self.diag_labels[key].pack(side=tk.RIGHT)\n            \n    def _create_parameter_control(self, parent, param_name: str, label: str, \n                                 initial_value, min_val, max_val, value_type):\n        \"\"\"Create a parameter control widget.\"\"\"\n        frame = ttk.Frame(parent)\n        frame.pack(fill=tk.X, pady=2)\n        \n        ttk.Label(frame, text=label).pack(anchor=tk.W)\n        \n        # Create variable\n        if value_type == int:\n            self.variables[param_name] = tk.IntVar(value=initial_value)\n        else:\n            self.variables[param_name] = tk.DoubleVar(value=initial_value)\n            \n        # Create scale\n        scale = ttk.Scale(\n            frame, \n            from_=min_val, \n            to=max_val,\n            variable=self.variables[param_name],\n            command=lambda v, p=param_name: self._on_scale_change(p, v)\n        )\n        scale.pack(fill=tk.X)\n        \n        # Create entry\n        entry = ttk.Entry(frame, textvariable=self.variables[param_name], width=10)\n        entry.pack()\n        entry.bind('<Return>', lambda e, p=param_name: self._on_entry_change(p))\n        entry.bind('<FocusOut>', lambda e, p=param_name: self._on_entry_change(p))\n        \n    def _on_scale_change(self, param_name: str, value: str):\n        \"\"\"Handle scale value changes.\"\"\"\n        try:\n            if param_name in [\"nx\", \"ny\", \"max_iterations\"]:\n                val = int(float(value))\n            else:\n                val = float(value)\n            self.on_parameter_change(param_name, val)\n        except ValueError:\n            pass\n            \n    def _on_entry_change(self, param_name: str):\n        \"\"\"Handle entry value changes.\"\"\"\n        try:\n            var = self.variables[param_name]\n            if param_name in [\"nx\", \"ny\", \"max_iterations\"]:\n                val = var.get()\n            else:\n                val = var.get()\n            self.on_parameter_change(param_name, val)\n        except (ValueError, tk.TclError):\n            pass\n            \n    def _on_omega_change(self):\n        \"\"\"Handle omega parameter change.\"\"\"\n        try:\n            omega_str = self.variables[\"omega\"].get().strip()\n            if omega_str:\n                omega_val = float(omega_str)\n                if 0 < omega_val < 2:\n                    self.on_parameter_change(\"omega\", omega_val)\n                else:\n                    tk.messagebox.showwarning(\"Warning\", \"Omega must be between 0 and 2\")\n            else:\n                self.on_parameter_change(\"omega\", None)\n        except ValueError:\n            tk.messagebox.showerror(\"Error\", \"Invalid omega value\")\n            \n    def set_running(self, running: bool):\n        \"\"\"Update GUI state based on simulation running status.\"\"\"\n        self.is_running = running\n        \n        if running:\n            self.start_stop_var.set(\"Stop\")\n            self.step_btn.config(state=tk.DISABLED)\n        else:\n            self.start_stop_var.set(\"Start\")\n            self.step_btn.config(state=tk.NORMAL)\n            \n    def update_diagnostics(self, diagnostics: Dict[str, Any]):\n        \"\"\"Update diagnostics display.\"\"\"\n        for key, label in self.diag_labels.items():\n            if key in diagnostics:\n                value = diagnostics[key]\n                if isinstance(value, float):\n                    if key in [\"max_velocity\", \"max_pressure\", \"mach_number\"]:\n                        text = f\"{value:.6f}\"\n                    else:\n                        text = f\"{value:.2f}\"\n                elif isinstance(value, bool):\n                    text = \"Yes\" if value else \"No\"\n                else:\n                    text = str(value)\n                label.config(text=text)\n                \n    def update_config(self, config):\n        \"\"\"Update control panel with new configuration.\"\"\"\n        self.config = config\n        \n        # Update all variables\n        for param_name, var in self.variables.items():\n            if hasattr(config, param_name):\n                value = getattr(config, param_name)\n                if param_name == \"omega\":\n                    var.set(str(value) if value is not None else \"\")\n                else:\n                    var.set(value)
+        self.start_stop_var = tk.StringVar(value="Start")
+        self.start_stop_btn = ttk.Button(
+            controls_frame, 
+            textvariable=self.start_stop_var,
+            command=self.on_start_stop
+        )
+        self.start_stop_btn.pack(fill=tk.X, pady=2)
+        
+        # Step button
+        self.step_btn = ttk.Button(
+            controls_frame, 
+            text="Single Step",
+            command=self.on_step
+        )
+        self.step_btn.pack(fill=tk.X, pady=2)
+        
+        # Reset button
+        reset_btn = ttk.Button(
+            controls_frame, 
+            text="Reset",
+            command=self.on_reset
+        )
+        reset_btn.pack(fill=tk.X, pady=2)
+        
+        # Load obstacle button
+        load_btn = ttk.Button(
+            controls_frame, 
+            text="Load Obstacle Mask",
+            command=self.on_load_obstacle
+        )
+        load_btn.pack(fill=tk.X, pady=2)
+        
+    def _create_grid_parameters(self, parent):
+        """Create grid parameter controls."""
+        grid_frame = ttk.LabelFrame(parent, text="Grid Parameters", padding=10)
+        grid_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Grid size X
+        self._create_parameter_control(
+            grid_frame, "nx", "Grid Size X:", 
+            self.config.nx, 50, 500, int
+        )
+        
+        # Grid size Y
+        self._create_parameter_control(
+            grid_frame, "ny", "Grid Size Y:", 
+            self.config.ny, 50, 300, int
+        )
+        
+    def _create_physical_parameters(self, parent):
+        """Create physical parameter controls."""
+        phys_frame = ttk.LabelFrame(parent, text="Physical Parameters", padding=10)
+        phys_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Reynolds number
+        self._create_parameter_control(
+            phys_frame, "reynolds", "Reynolds Number:", 
+            self.config.reynolds, 10.0, 1000.0, float
+        )
+        
+        # Flow speed
+        self._create_parameter_control(
+            phys_frame, "flow_speed", "Flow Speed (m/s):", 
+            self.config.flow_speed, 0.01, 0.2, float
+        )
+        
+    def _create_simulation_parameters(self, parent):
+        """Create simulation parameter controls."""
+        sim_frame = ttk.LabelFrame(parent, text="Simulation Parameters", padding=10)
+        sim_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Max iterations
+        self._create_parameter_control(
+            sim_frame, "max_iterations", "Max Iterations:", 
+            self.config.max_iterations, 100, 50000, int
+        )
+        
+        # Omega (optional)
+        omega_frame = ttk.Frame(sim_frame)
+        omega_frame.pack(fill=tk.X, pady=2)
+        
+        ttk.Label(omega_frame, text="Omega (auto if empty):").pack(anchor=tk.W)
+        
+        self.variables["omega"] = tk.StringVar(
+            value=str(self.config.omega) if self.config.omega else ""
+        )
+        omega_entry = ttk.Entry(omega_frame, textvariable=self.variables["omega"])
+        omega_entry.pack(fill=tk.X)
+        omega_entry.bind('<Return>', lambda e: self._on_omega_change())
+        omega_entry.bind('<FocusOut>', lambda e: self._on_omega_change())
+        
+    def _create_obstacle_parameters(self, parent):
+        """Create obstacle parameter controls."""
+        obs_frame = ttk.LabelFrame(parent, text="Obstacle Parameters", padding=10)
+        obs_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Obstacle center X
+        self._create_parameter_control(
+            obs_frame, "obstacle_cx", "Center X:", 
+            self.config.obstacle_cx, 10.0, 240.0, float
+        )
+        
+        # Obstacle center Y
+        self._create_parameter_control(
+            obs_frame, "obstacle_cy", "Center Y:", 
+            self.config.obstacle_cy, 10.0, 110.0, float
+        )
+        
+        # Obstacle radius
+        self._create_parameter_control(
+            obs_frame, "obstacle_r", "Radius:", 
+            self.config.obstacle_r, 5.0, 50.0, float
+        )
+        
+    def _create_diagnostics_section(self, parent):
+        """Create diagnostics display section."""
+        diag_frame = ttk.LabelFrame(parent, text="Diagnostics", padding=10)
+        diag_frame.pack(fill=tk.X, padx=5, pady=5)
+        
+        # Diagnostics labels
+        self.diag_labels = {}
+        
+        diag_items = [
+            ("time_step", "Time Step:"),
+            ("max_velocity", "Max Velocity:"),
+            ("max_pressure", "Max Pressure:"),
+            ("mach_number", "Mach Number:"),
+            ("is_stable", "Stable:"),
+            ("reynolds_estimate", "Est. Reynolds:")
+        ]
+        
+        for key, label in diag_items:
+            frame = ttk.Frame(diag_frame)
+            frame.pack(fill=tk.X, pady=1)
+            
+            ttk.Label(frame, text=label).pack(side=tk.LEFT)
+            self.diag_labels[key] = ttk.Label(frame, text="N/A")
+            self.diag_labels[key].pack(side=tk.RIGHT)
+            
+    def _create_parameter_control(self, parent, param_name: str, label: str, 
+                                 initial_value, min_val, max_val, value_type):
+        """Create a parameter control widget."""
+        frame = ttk.Frame(parent)
+        frame.pack(fill=tk.X, pady=2)
+        
+        ttk.Label(frame, text=label).pack(anchor=tk.W)
+        
+        # Create variable
+        if value_type == int:
+            self.variables[param_name] = tk.IntVar(value=initial_value)
+        else:
+            self.variables[param_name] = tk.DoubleVar(value=initial_value)
+            
+        # Create scale
+        scale = ttk.Scale(
+            frame, 
+            from_=min_val, 
+            to=max_val,
+            variable=self.variables[param_name],
+            command=lambda v, p=param_name: self._on_scale_change(p, v)
+        )
+        scale.pack(fill=tk.X)
+        
+        # Create entry
+        entry = ttk.Entry(frame, textvariable=self.variables[param_name], width=10)
+        entry.pack()
+        entry.bind('<Return>', lambda e, p=param_name: self._on_entry_change(p))
+        entry.bind('<FocusOut>', lambda e, p=param_name: self._on_entry_change(p))
+        
+    def _on_scale_change(self, param_name: str, value: str):
+        """Handle scale value changes."""
+        try:
+            if param_name in ["nx", "ny", "max_iterations"]:
+                val = int(float(value))
+            else:
+                val = float(value)
+            self.on_parameter_change(param_name, val)
+        except ValueError:
+            pass
+            
+    def _on_entry_change(self, param_name: str):
+        """Handle entry value changes."""
+        try:
+            var = self.variables[param_name]
+            if param_name in ["nx", "ny", "max_iterations"]:
+                val = var.get()
+            else:
+                val = var.get()
+            self.on_parameter_change(param_name, val)
+        except (ValueError, tk.TclError):
+            pass
+            
+    def _on_omega_change(self):
+        """Handle omega parameter change."""
+        try:
+            omega_str = self.variables["omega"].get().strip()
+            if omega_str:
+                omega_val = float(omega_str)
+                if 0 < omega_val < 2:
+                    self.on_parameter_change("omega", omega_val)
+                else:
+                    messagebox.showwarning("Warning", "Omega must be between 0 and 2")
+            else:
+                self.on_parameter_change("omega", None)
+        except ValueError:
+            messagebox.showerror("Error", "Invalid omega value")
+            
+    def set_running(self, running: bool):
+        """Update GUI state based on simulation running status."""
+        self.is_running = running
+        
+        if running:
+            self.start_stop_var.set("Stop")
+            self.step_btn.config(state=tk.DISABLED)
+        else:
+            self.start_stop_var.set("Start")
+            self.step_btn.config(state=tk.NORMAL)
+            
+    def update_diagnostics(self, diagnostics: Dict[str, Any]):
+        """Update diagnostics display."""
+        for key, label in self.diag_labels.items():
+            if key in diagnostics:
+                value = diagnostics[key]
+                if isinstance(value, float):
+                    if key in ["max_velocity", "max_pressure", "mach_number"]:
+                        text = f"{value:.6f}"
+                    else:
+                        text = f"{value:.2f}"
+                elif isinstance(value, bool):
+                    text = "Yes" if value else "No"
+                else:
+                    text = str(value)
+                label.config(text=text)
+                
+    def update_config(self, config):
+        """Update control panel with new configuration."""
+        self.config = config
+        
+        # Update all variables
+        for param_name, var in self.variables.items():
+            if hasattr(config, param_name):
+                value = getattr(config, param_name)
+                if param_name == "omega":
+                    var.set(str(value) if value is not None else "")
+                else:
+                    var.set(value)
